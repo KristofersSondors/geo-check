@@ -1,0 +1,29 @@
+{
+  "name": "geo-check",
+  "version": "1.0.0",
+  "description": "10-pillar Generative Engine Optimization (GEO) audit skill, CLI, and llms.txt/Schema generator for AI search visibility.",
+  "type": "module",
+  "bin": {
+    "geo-check": "./skills/geo-check/scripts/audit.mjs",
+    "geo-generate": "./skills/geo-check/scripts/generate.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "geo",
+    "ai-search",
+    "llms-txt",
+    "seo",
+    "schema",
+    "agent-skill",
+    "claude-code",
+    "cursor"
+  ],
+  "author": "Kristofers Sondors <kristofers.sondors@gmail.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KristofersSondors/geo-check.git"
+  }
+}

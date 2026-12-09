@@ -21,7 +21,12 @@ Useful flags:
 - `--compare https://competitor.com`: Run a side-by-side 10-pillar comparison against a competitor.
 - `--no-link-check`: Skip live HEAD checks on links inside `llms.txt` for faster offline/CI runs.
 
-### 2. Interpret the 10 Pillars (100 Points Total)
+### 2. Present Results Clearly (Always Explain Every Missing Point)
+When presenting audit or comparison results to the user:
+- Always show the overall 0–100 score and pillar table.
+- **For EVERY pillar below full marks**, explicitly list the exact missing items and point deductions from `missing` (e.g. if `AI Content Negotiation & Feeds` is `2/5`, explain the exact `-3 pts` missing `Accept: text/markdown` response and how to reach `5/5`). Never leave a partial score unexplained.
+
+### 3. The 10 Pillars (100 Points Total)
 1. **llms.txt & Spec Validation (15 pts):** Checks `/llms.txt` for valid `llmstxt.org` structure (`#` H1, `>` summary, `##` sections, markdown links), size under 50 KB, and live link health.
 2. **AI Search vs Training Crawlers (15 pts):** Parses `/robots.txt` and separates **AI Search/Citation bots** (`OAI-SearchBot`, `ChatGPT-User`, `Claude-SearchBot`, `PerplexityBot`) from **AI Training bots** (`GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`). Never confuse blocking training bots with blocking search bots.
 3. **Entity Graph & JSON-LD Depth (15 pts):** Validates JSON-LD syntax, `@graph` entity linking (`@id`), primary entity type (`Person`, `Organization`, `Product`, `SoftwareApplication`), and `sameAs` authority links.

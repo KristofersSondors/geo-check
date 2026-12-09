@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * geo-check: 10-pillar Generative Engine Optimization (GEO) live website auditor.
+ * Reports exact missing points and concrete fixes for every non-perfect pillar.
  * Zero external dependencies. Requires Node 18+.
  *
  * Usage:
  *   node audit.mjs <url> [--json] [--compare <url2>] [--no-link-check]
  */
 
-const UA = 'geo-check/1.0 (+https://github.com/KristofersSondors/geo-check)';
+const UA = 'geo-check/1.1 (+https://github.com/KristofersSondors/geo-check)';
 
 const AI_SEARCH_BOTS = [
   'OAI-SearchBot',
@@ -111,7 +112,6 @@ function parseRobotsTxt(raw) {
     if (matched.length === 0) return 'allowed';
 
     const rules = matched.flatMap(g => g.rules).filter(r => r.path !== '');
-    // Longest matching prefix wins; Allow beats Disallow on tie
     let best = null;
     for (const r of rules) {
       const prefix = r.path.replace(/\*.*$/, '');
@@ -170,8 +170,7 @@ function extractJsonLd(html) {
     const raw = m[1].trim();
     if (!raw) continue;
     try {
-      const parsed = JSON.parse(raw);
-      blocks.push(parsed);
+      blocks.push(JSON.parse(raw));
     } catch (err) {
       errors.push(String(err.message || err));
     }
@@ -185,9 +184,7 @@ function extractJsonLd(html) {
       return;
     }
     if (node['@graph']) walk(node['@graph']);
-    if (node['@type']) {
-      entities.push(node);
-    }
+    if (node['@type']) entities.push(node);
   }
   blocks.forEach(walk);
 
@@ -257,10 +254,10 @@ async function auditSite(rawUrl, options = {}) {
   ]);
 
   const pillars = [];
-  const findings = [];
 
-  // 1. llms.txt & llms-full.txt (15 pts)
+  // 1. llms.txt & Spec Validation (15 pts)
   let p1 = 0;
+  const m1 = [];
   const llmsDetails = {
     present: llms.ok && llms.text.trim().length > 20 && !/^<!doctype html/i.test(llms.text.trim()),
     fullPresent: llmsFull.ok && llmsFull.text.trim().length > 20 && !/^<!doctype html/i.test(llmsFull.text.trim()),
@@ -278,11 +275,18 @@ async function auditSite(rawUrl, options = {}) {
     llmsDetails.hasSections = /^##\s+\S+/m.test(llms.text);
     const links = [...llms.text.matchAll(/\[[^\]]+\]\((https?:\/\/[^)\s]+)\)/g)].map(m => m[1]);
     llmsDetails.linkCount = links.length;
+
     if (llmsDetails.hasH1) p1 += 2;
+    else m1.push({ pts: 2, reason: 'Missing `# Title` H1 heading in /llms.txt' });
+
     if (llmsDetails.hasSummary) p1 += 2;
+    else m1.push({ pts: 2, reason: 'Missing `> Summary` blockquote in /llms.txt' });
+
     if (llmsDetails.hasSections && links.length > 0) p1 += 2;
+    else m1.push({ pts: 2, reason: 'Missing `## Section` headings with Markdown `[Title](url)` links in /llms.txt' });
+
     if (llmsDetails.bytes <= 50000) p1 += 1;
-    else findings.push({ severity: 'warn', pillar: 'llms.txt', msg: `llms.txt is ${Math.round(llmsDetails.bytes / 1024)} KB (>50 KB may exceed LLM context budgets).` });
+    else m1.push({ pts: 1, reason: `/llms.txt is ${Math.round(llmsDetails.bytes / 1024)} KB (trim below 50 KB; move full docs to /llms-full.txt)` });
 
     if (!options.noLinkCheck && links.length > 0) {
       const sample = [...new Set(links)].slice(0, 6);
@@ -294,17 +298,18 @@ async function auditSite(rawUrl, options = {}) {
       );
       llmsDetails.brokenLinks = checks.filter(c => !c.ok && c.status !== 403 && c.status !== 405 && c.status !== 999);
       if (llmsDetails.brokenLinks.length === 0) p1 += 2;
-      else findings.push({ severity: 'fail', pillar: 'llms.txt', msg: `Found ${llmsDetails.brokenLinks.length} broken link(s) inside llms.txt.` });
+      else m1.push({ pts: 2, reason: `Broken link(s) in /llms.txt: ${llmsDetails.brokenLinks.map(b => `${b.link} (HTTP ${b.status})`).join(', ')}` });
     } else {
       p1 += 2;
     }
   } else {
-    findings.push({ severity: 'fail', pillar: 'llms.txt', msg: 'Missing /llms.txt. Add a structured llmstxt.org file so AI assistants accurately summarize your site.' });
+    m1.push({ pts: 15, reason: 'Missing /llms.txt (serve a valid Markdown file following llmstxt.org with `# Title`, `> Summary`, and `##` link sections)' });
   }
-  pillars.push({ id: 'llms_txt', name: 'llms.txt & Spec Validation', score: Math.min(15, p1), max: 15, details: llmsDetails });
+  pillars.push({ id: 'llms_txt', name: 'llms.txt & Spec Validation', score: Math.min(15, p1), max: 15, missing: m1, details: llmsDetails });
 
   // 2. AI Crawler Access in robots.txt (15 pts)
   let p2 = 0;
+  const m2 = [];
   const robotsPresent = robots.ok && !/^<!doctype html/i.test(robots.text.trim());
   const parsedRobots = robotsPresent ? parseRobotsTxt(robots.text) : { sitemaps: [], evaluateBot: () => 'allowed' };
   const searchBots = Object.fromEntries(AI_SEARCH_BOTS.map(b => [b, parsedRobots.evaluateBot(b, u.pathname)]));
@@ -313,165 +318,245 @@ async function auditSite(rawUrl, options = {}) {
   const blockedTraining = Object.entries(trainingBots).filter(([, v]) => v === 'blocked').map(([k]) => k);
 
   if (robotsPresent) p2 += 3;
-  else findings.push({ severity: 'warn', pillar: 'robots.txt', msg: 'No /robots.txt found. Add one with explicit Allow rules and a Sitemap directive.' });
+  else m2.push({ pts: 3, reason: 'Missing /robots.txt (add one with explicit Allow rules and Sitemap directive)' });
 
   if (blockedSearch.length === 0) {
     p2 += 12;
   } else {
     const ratio = (AI_SEARCH_BOTS.length - blockedSearch.length) / AI_SEARCH_BOTS.length;
-    p2 += Math.round(12 * ratio);
-    findings.push({ severity: 'fail', pillar: 'robots.txt', msg: `AI search/citation bots blocked: ${blockedSearch.join(', ')}.` });
+    const earned = Math.round(12 * ratio);
+    p2 += earned;
+    m2.push({ pts: 12 - earned, reason: `AI search/citation bots blocked in robots.txt: ${blockedSearch.join(', ')} (add \`Allow: /\` for them)` });
   }
   pillars.push({
     id: 'ai_crawlers',
     name: 'AI Search vs Training Crawlers',
     score: Math.min(15, p2),
     max: 15,
+    missing: m2,
     details: { robotsPresent, searchBots, trainingBots, blockedSearch, blockedTraining, sitemapsInRobots: parsedRobots.sitemaps },
   });
 
   // 3. Entity Graph & JSON-LD (15 pts)
   let p3 = 0;
+  const m3 = [];
   const ld = home.ok ? extractJsonLd(home.text) : { blockCount: 0, errors: [], entities: [], types: [], ids: [], sameAs: [], hasDateModified: false };
   if (ld.blockCount > 0 && ld.errors.length === 0) p3 += 5;
-  else if (ld.errors.length > 0) findings.push({ severity: 'fail', pillar: 'Schema.org', msg: `Invalid JSON-LD syntax: ${ld.errors[0]}` });
-  else findings.push({ severity: 'fail', pillar: 'Schema.org', msg: 'No JSON-LD structured data found. Add Person/Organization + WebSite @graph schema.' });
+  else if (ld.errors.length > 0) m3.push({ pts: 5, reason: `Invalid JSON-LD syntax: ${ld.errors[0]}` });
+  else m3.push({ pts: 5, reason: 'No `<script type="application/ld+json">` structured data found' });
 
   if (ld.types.some(t => ['Person', 'Organization', 'LocalBusiness', 'SoftwareApplication', 'Product'].includes(t))) p3 += 4;
+  else m3.push({ pts: 4, reason: `Missing primary entity schema (@type Person, Organization, LocalBusiness, Product, or SoftwareApplication; found: ${ld.types.join(', ') || 'none'})` });
+
   if (ld.ids.length > 0 && ld.entities.length >= 2) p3 += 3;
+  else m3.push({ pts: 3, reason: 'Missing `@id` cross-linking across multiple entities in a `@graph` (e.g. connect `WebSite` to `#organization` or `#person`)' });
+
   if (ld.sameAs.length >= 2) p3 += 3;
-  else if (ld.blockCount > 0) findings.push({ severity: 'warn', pillar: 'Schema.org', msg: 'Add sameAs authority links (GitHub, LinkedIn, Wikidata) to strengthen entity disambiguation.' });
+  else m3.push({ pts: 3, reason: `Only ${ld.sameAs.length} \`sameAs\` authority link(s) found (add at least 2: LinkedIn, GitHub, Wikidata, Instagram, etc.)` });
 
   pillars.push({
     id: 'schema_graph',
     name: 'Entity Graph & JSON-LD Depth',
     score: Math.min(15, p3),
     max: 15,
+    missing: m3,
     details: { blockCount: ld.blockCount, types: ld.types, entityIds: ld.ids, sameAsCount: ld.sameAs.length, errors: ld.errors },
   });
 
   // 4. Raw HTML / SSR Readability (10 pts)
   let p4 = 0;
+  const m4 = [];
   const content = home.ok ? analyzeContent(home.text) : { words: 0, textRatio: 0, h1Count: 0, h2Count: 0, h3Count: 0, hasMain: false, hasArticle: false, hasListsOrTables: false, looksLikeEmptySpa: false, trustSignals: {} };
   if (!content.looksLikeEmptySpa) p4 += 4;
-  else findings.push({ severity: 'fail', pillar: 'SSR Readability', msg: 'Page appears to be an empty client-side SPA shell. Enable SSR or prerendering so AI crawlers see content.' });
+  else m4.push({ pts: 4, reason: 'Empty client-side SPA root detected (`<div id="root"></div>`) — enable SSR or prerendering' });
 
   if (content.words >= 80) p4 += 3;
-  else if (content.words >= 30) p4 += 2;
-  else findings.push({ severity: 'warn', pillar: 'SSR Readability', msg: `Very low raw HTML word count (${content.words} words).` });
+  else if (content.words >= 30) {
+    p4 += 2;
+    m4.push({ pts: 1, reason: `Raw HTML has only ${content.words} words (aim for 80+ descriptive words in initial HTML)` });
+  } else {
+    m4.push({ pts: 3, reason: `Raw HTML has only ${content.words} words (AI crawlers without JS see almost no content)` });
+  }
 
   if (content.hasMain || content.hasArticle) p4 += 2;
+  else m4.push({ pts: 2, reason: 'Missing semantic `<main>` or `<article>` landmark wrapper around primary content' });
+
   if (content.textRatio >= 0.05) p4 += 1;
+  else m4.push({ pts: 1, reason: `Low text-to-HTML ratio (${(content.textRatio * 100).toFixed(1)}% < 5% — heavy inline script/CSS payload)` });
+
   pillars.push({
     id: 'ssr_readability',
     name: 'Raw HTML / SSR Readability',
     score: Math.min(10, p4),
     max: 10,
+    missing: m4,
     details: { words: content.words, textRatio: content.textRatio, hasMain: content.hasMain, hasArticle: content.hasArticle, looksLikeEmptySpa: content.looksLikeEmptySpa },
   });
 
   // 5. Citation & Answerability Structure (10 pts)
   let p5 = 0;
+  const m5 = [];
   if (content.h1Count === 1) p5 += 4;
-  else findings.push({ severity: 'warn', pillar: 'Answerability', msg: `Expected 1 <h1>, found ${content.h1Count}.` });
+  else m5.push({ pts: 4, reason: `Expected exactly 1 <h1>, found ${content.h1Count}` });
+
   if (content.h2Count >= 1) p5 += 3;
+  else m5.push({ pts: 3, reason: 'No `<h2>` section headings found (add clear H2 sections for LLM chunking)' });
+
   if (content.hasListsOrTables) p5 += 2;
+  else m5.push({ pts: 2, reason: 'No `<ul>`, `<ol>`, `<dl>`, or `<table>` structures found (lists/tables improve LLM extraction)' });
+
   if (ld.hasDateModified || Boolean(home.headers['last-modified'])) p5 += 1;
+  else m5.push({ pts: 1, reason: 'No freshness timestamp (`dateModified`/`datePublished` in JSON-LD or `Last-Modified` HTTP header)' });
+
   pillars.push({
     id: 'answerability',
     name: 'Citation & Answerability Structure',
     score: Math.min(10, p5),
     max: 10,
+    missing: m5,
     details: { h1Count: content.h1Count, h2Count: content.h2Count, h3Count: content.h3Count, hasListsOrTables: content.hasListsOrTables, hasFreshnessSignal: ld.hasDateModified || Boolean(home.headers['last-modified']) },
   });
 
-  // 6. Technical Indexability & Latency (10 pts)
+  // 6. Technical Indexability & Speed (10 pts)
   let p6 = 0;
+  const m6 = [];
   const meta = home.ok ? extractMeta(home.text) : { title: '', metas: {}, canonical: '', lang: '', hasRss: false, hasRelMe: false };
   const xRobots = (home.headers['x-robots-tag'] || '').toLowerCase();
   const metaRobots = (meta.metas.robots || '').toLowerCase();
   const hasNoindex = xRobots.includes('noindex') || metaRobots.includes('noindex');
 
   if (home.ok && !hasNoindex) p6 += 3;
-  else if (hasNoindex) findings.push({ severity: 'fail', pillar: 'Indexability', msg: 'Page has a noindex directive blocking search & AI indexing.' });
+  else if (hasNoindex) m6.push({ pts: 3, reason: 'Page sends `noindex` (`X-Robots-Tag` or `<meta name="robots">`), blocking search & AI indexing' });
+  else m6.push({ pts: 3, reason: `Homepage returned HTTP ${home.status} (${home.error || 'non-200'})` });
 
   if (meta.title.length >= 10 && meta.title.length <= 70) p6 += 2;
-  else if (meta.title.length > 0) p6 += 1;
-  else findings.push({ severity: 'fail', pillar: 'Indexability', msg: 'Missing <title> tag.' });
+  else if (meta.title.length > 0) {
+    p6 += 1;
+    m6.push({ pts: 1, reason: `<title> length is ${meta.title.length} chars (ideal: 10-70 chars)` });
+  } else {
+    m6.push({ pts: 2, reason: 'Missing `<title>` tag' });
+  }
 
-  if ((meta.metas.description || '').length >= 50) p6 += 2;
-  else findings.push({ severity: 'warn', pillar: 'Indexability', msg: 'Missing or very short <meta name="description">.' });
+  const descLen = (meta.metas.description || '').length;
+  if (descLen >= 50) p6 += 2;
+  else m6.push({ pts: 2, reason: descLen === 0 ? 'Missing `<meta name="description">` tag' : `<meta name="description"> is too short (${descLen} chars; aim for 50-160 chars)` });
 
   if (meta.canonical) p6 += 1;
+  else m6.push({ pts: 1, reason: 'Missing `<link rel="canonical" href="...">`' });
+
   if (meta.lang) p6 += 1;
+  else m6.push({ pts: 1, reason: 'Missing `<html lang="...">` attribute' });
+
   if (home.ttfbMs > 0 && home.ttfbMs < 800) p6 += 1;
+  else m6.push({ pts: 1, reason: `Slow TTFB (${home.ttfbMs} ms; aim for <800 ms)` });
+
   pillars.push({
     id: 'indexability',
     name: 'Technical Indexability & Speed',
     score: Math.min(10, p6),
     max: 10,
-    details: { status: home.status, ttfbMs: home.ttfbMs, title: meta.title, descriptionLength: (meta.metas.description || '').length, canonical: meta.canonical, lang: meta.lang, hasNoindex },
+    missing: m6,
+    details: { status: home.status, ttfbMs: home.ttfbMs, title: meta.title, descriptionLength: descLen, canonical: meta.canonical, lang: meta.lang, hasNoindex },
   });
 
   // 7. Sitemap & Discovery (10 pts)
   let p7 = 0;
+  const m7 = [];
   const sitemapValid = sitemap.ok && /<(?:urlset|sitemapindex)\b/i.test(sitemap.text);
   const sitemapUrls = sitemapValid ? (sitemap.text.match(/<loc>/gi) || []).length : 0;
   const sitemapLastmod = sitemapValid && /<lastmod>/i.test(sitemap.text);
   const robotsLinksSitemap = parsedRobots.sitemaps.length > 0;
+
   if (sitemapValid) p7 += 5;
-  else findings.push({ severity: 'warn', pillar: 'Sitemap', msg: 'No valid /sitemap.xml found.' });
+  else m7.push({ pts: 5, reason: 'Missing or invalid `/sitemap.xml` (serve XML `<urlset>`)' });
+
   if (robotsLinksSitemap) p7 += 3;
+  else m7.push({ pts: 3, reason: 'Add `Sitemap: ' + origin + '/sitemap.xml` line to `/robots.txt`' });
+
   if (sitemapLastmod) p7 += 2;
+  else m7.push({ pts: 2, reason: 'Add `<lastmod>` ISO dates to `/sitemap.xml` entries' });
+
   pillars.push({
     id: 'sitemap',
     name: 'Sitemap & Multi-Page Discovery',
     score: Math.min(10, p7),
     max: 10,
+    missing: m7,
     details: { sitemapValid, urlCount: sitemapUrls, hasLastmod: sitemapLastmod, declaredInRobots: robotsLinksSitemap },
   });
 
   // 8. Brand & Social Graph (5 pts)
   let p8 = 0;
+  const m8 = [];
   if (meta.metas['og:title'] && meta.metas['og:description']) p8 += 2;
+  else m8.push({ pts: 2, reason: 'Missing `og:title` and/or `og:description` Open Graph meta tags' });
+
   if (meta.metas['og:url'] || meta.metas['og:image']) p8 += 1;
+  else m8.push({ pts: 1, reason: 'Missing `og:url` and `og:image` meta tags' });
+
   if (meta.metas['twitter:card']) p8 += 1;
+  else m8.push({ pts: 1, reason: 'Missing `<meta name="twitter:card" content="summary_large_image">`' });
+
   if (meta.hasRelMe || ld.sameAs.length > 0) p8 += 1;
+  else m8.push({ pts: 1, reason: 'Missing `rel="me"` links or JSON-LD `sameAs` social profiles' });
+
   pillars.push({
     id: 'social_graph',
     name: 'Brand & Social Graph',
     score: Math.min(5, p8),
     max: 5,
+    missing: m8,
     details: { ogTitle: Boolean(meta.metas['og:title']), ogDesc: Boolean(meta.metas['og:description']), ogImage: Boolean(meta.metas['og:image']), twitterCard: meta.metas['twitter:card'] || null, hasRelMe: meta.hasRelMe },
   });
 
   // 9. AI Content Negotiation & Feeds (5 pts)
   let p9 = 0;
+  const m9 = [];
   const supportsMarkdown = mdCheck.ok && (mdCheck.headers['content-type'] || '').toLowerCase().includes('text/markdown');
   if (supportsMarkdown) p9 += 3;
-  if (llmsDetails.fullPresent) p9 += 2;
-  if (meta.hasRss) p9 += 2;
-  if (llmsDetails.present && p9 === 0) p9 += 2;
+  else m9.push({ pts: 3, reason: 'Server does not return `Content-Type: text/markdown` when requested with `Accept: text/markdown` (e.g. enable Cloudflare Markdown for Agents or add a Markdown route)' });
+
+  if (llmsDetails.fullPresent || meta.hasRss) {
+    p9 += 2;
+  } else {
+    if (llmsDetails.present && !supportsMarkdown) {
+      p9 += 2;
+      m9.push({ pts: 0, reason: 'Optional bonus: add `/llms-full.txt` or an RSS/Atom `<link rel="alternate" type="application/rss+xml">` feed' });
+    } else {
+      m9.push({ pts: 2, reason: 'Missing `/llms-full.txt` and no RSS/Atom feed (`<link rel="alternate" type="application/rss+xml">`)' });
+    }
+  }
   pillars.push({
     id: 'ai_negotiation',
     name: 'AI Content Negotiation & Feeds',
     score: Math.min(5, p9),
     max: 5,
+    missing: m9,
     details: { supportsAcceptMarkdown: supportsMarkdown, hasLlmsFull: llmsDetails.fullPresent, hasRssFeed: meta.hasRss },
   });
 
   // 10. Trust & E-E-A-T Signals (5 pts)
   let p10 = 0;
+  const m10 = [];
   const isHttps = home.finalUrl.startsWith('https://');
   if (isHttps) p10 += 2;
+  else m10.push({ pts: 2, reason: 'Site is not served over HTTPS' });
+
   if (content.trustSignals.about) p10 += 1;
+  else m10.push({ pts: 1, reason: 'No visible About / Author / Location signal found in page HTML' });
+
   if (content.trustSignals.contact) p10 += 1;
+  else m10.push({ pts: 1, reason: 'No visible Contact link or `mailto:` address found in page HTML' });
+
   if (content.trustSignals.privacy || ld.sameAs.length >= 2) p10 += 1;
+  else m10.push({ pts: 1, reason: 'No Privacy policy link or verified `sameAs` links found' });
+
   pillars.push({
     id: 'trust_eeat',
     name: 'Trust & E-E-A-T Signals',
     score: Math.min(5, p10),
     max: 5,
+    missing: m10,
     details: { https: isHttps, ...content.trustSignals },
   });
 
@@ -485,7 +570,6 @@ async function auditSite(rawUrl, options = {}) {
     score: totalScore,
     grade,
     pillars,
-    findings,
   };
 }
 
@@ -511,14 +595,18 @@ function printReport(report) {
     console.log(`  Training Bots   : ${crawlers.blockedTraining.length === 0 ? 'ALL ALLOWED' : 'BLOCKED -> ' + crawlers.blockedTraining.join(', ')}`);
   }
 
-  if (report.findings.length > 0) {
-    console.log('\nACTIONABLE FINDINGS:');
-    for (const f of report.findings) {
-      const icon = f.severity === 'fail' ? '[FAIL]' : '[WARN]';
-      console.log(`  ${icon} (${f.pillar}) ${f.msg}`);
+  const gaps = report.pillars.filter(p => p.score < p.max && p.missing.length > 0);
+  if (gaps.length > 0) {
+    console.log('\nWHAT IS MISSING (TO REACH 100/100):');
+    for (const p of gaps) {
+      console.log(`  ${p.name} (${p.score}/${p.max}):`);
+      for (const item of p.missing) {
+        const tag = item.pts > 0 ? `[-${item.pts} pt${item.pts === 1 ? '' : 's'}]` : '[tip]';
+        console.log(`    ${tag} ${item.reason}`);
+      }
     }
   } else {
-    console.log('\nNo critical issues found.');
+    console.log('\nPerfect 100/100 score! No missing items.');
   }
   console.log('');
 }
@@ -539,13 +627,27 @@ function printCompare(a, b) {
       `  ${pa.name.padEnd(36)} ${`${pa.score}/${pa.max}`.padStart(8)} ${`${pb.score}/${pb.max}`.padStart(8)} ${diffStr.padStart(7)}`
     );
   }
+
+  for (const [label, rep] of [['SITE A', a], ['SITE B', b]]) {
+    const gaps = rep.pillars.filter(p => p.score < p.max && p.missing.length > 0);
+    if (gaps.length > 0) {
+      console.log(`\nMISSING FOR ${label} (${rep.finalUrl} -> ${rep.score}/100):`);
+      for (const p of gaps) {
+        console.log(`  ${p.name} (${p.score}/${p.max}):`);
+        for (const item of p.missing) {
+          const tag = item.pts > 0 ? `[-${item.pts} pt${item.pts === 1 ? '' : 's'}]` : '[tip]';
+          console.log(`    ${tag} ${item.reason}`);
+        }
+      }
+    }
+  }
   console.log('');
 }
 
 // CLI entry
 const args = process.argv.slice(2);
 if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
-  console.log(`geo-check v1.0.0 — 10-pillar AI Search / GEO live website auditor
+  console.log(`geo-check v1.1.0 - 10-pillar AI Search / GEO live website auditor
 
 Usage:
   node audit.mjs <url> [options]

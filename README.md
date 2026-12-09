@@ -53,6 +53,9 @@ node skills/geo-check/scripts/audit.mjs https://example.com --json
 # Compare your site side by side against a competitor
 node skills/geo-check/scripts/audit.mjs https://kristoferss.lv --compare https://search.beminas.com
 
+# Export a print-ready HTML/PDF client report (works with single URL or --compare)
+node skills/geo-check/scripts/audit.mjs https://beminas.com --compare https://aheadmedia.lv --report geo-report.html
+
 # Auto-draft llms.txt, robots.txt, and JSON-LD @graph from a live URL
 node skills/geo-check/scripts/generate.mjs https://example.com
 

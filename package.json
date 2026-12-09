@@ -1,6 +1,6 @@
 {
   "name": "geo-check",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "10-pillar Generative Engine Optimization (GEO) audit skill, CLI, and llms.txt/Schema generator for AI search visibility.",
   "type": "module",
   "bin": {

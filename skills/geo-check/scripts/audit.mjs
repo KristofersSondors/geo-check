@@ -8,7 +8,9 @@
  *   node audit.mjs <url> [--json] [--compare <url2>] [--no-link-check]
  */
 
-const UA = 'geo-check/1.1 (+https://github.com/KristofersSondors/geo-check)';
+import { writeFileSync } from 'node:fs';
+
+const UA = 'geo-check/1.2 (+https://github.com/KristofersSondors/geo-check)';
 
 const AI_SEARCH_BOTS = [
   'OAI-SearchBot',
@@ -644,10 +646,177 @@ function printCompare(a, b) {
   console.log('');
 }
 
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderHtmlReport(primary, competitor = null) {
+  const dateStr = new Date(primary.auditedAt).toLocaleDateString('en-GB', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+
+  const renderMissingBlock = (rep, heading) => {
+    const gaps = rep.pillars.filter(p => p.score < p.max && p.missing.length > 0);
+    if (gaps.length === 0) {
+      return `<section class="card"><h2>${escHtml(heading)}</h2><p class="ok">Perfect 100/100 score. No missing items detected.</p></section>`;
+    }
+    const items = gaps
+      .map(p => {
+        const rows = p.missing
+          .map(
+            m =>
+              `<li><span class="pts ${m.pts > 0 ? 'deduct' : 'tip'}">${m.pts > 0 ? `-${m.pts} pt${m.pts === 1 ? '' : 's'}` : 'tip'}</span> ${escHtml(m.reason)}</li>`
+          )
+          .join('');
+        return `<div class="gap-group"><h3>${escHtml(p.name)} <span class="muted">(${p.score}/${p.max})</span></h3><ul>${rows}</ul></div>`;
+      })
+      .join('');
+    return `<section class="card"><h2>${escHtml(heading)}</h2>${items}</section>`;
+  };
+
+  const tableRows = primary.pillars
+    .map((p, idx) => {
+      const pct = Math.round((p.score / p.max) * 100);
+      const color = pct >= 85 ? '#10b981' : pct >= 60 ? '#f59e0b' : '#ef4444';
+      if (competitor) {
+        const pb = competitor.pillars[idx];
+        const diff = p.score - pb.score;
+        const diffCls = diff > 0 ? 'pos' : diff < 0 ? 'neg' : 'zero';
+        return `<tr>
+          <td><strong>${escHtml(p.name)}</strong></td>
+          <td class="mono num">${p.score}/${p.max}</td>
+          <td class="mono num">${pb.score}/${pb.max}</td>
+          <td class="mono num ${diffCls}">${diff > 0 ? `+${diff}` : diff}</td>
+        </tr>`;
+      }
+      return `<tr>
+        <td><strong>${escHtml(p.name)}</strong></td>
+        <td style="width:180px"><div class="track"><div class="fill" style="width:${pct}%;background:${color}"></div></div></td>
+        <td class="mono num">${p.score}/${p.max}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const crawlers = primary.pillars.find(p => p.id === 'ai_crawlers')?.details;
+  const crawlerHtml = crawlers
+    ? `<section class="card">
+        <h2>AI Crawler Policy (robots.txt)</h2>
+        <div class="crawler-grid">
+          <div><div class="label">AI Search &amp; Citation Bots</div><div class="val">${crawlers.blockedSearch.length === 0 ? '<span class="ok">All Allowed</span>' : '<span class="neg">Blocked: ' + escHtml(crawlers.blockedSearch.join(', ')) + '</span>'}</div></div>
+          <div><div class="label">AI Model Training Bots</div><div class="val">${crawlers.blockedTraining.length === 0 ? 'All Allowed' : 'Blocked: ' + escHtml(crawlers.blockedTraining.join(', '))}</div></div>
+        </div>
+      </section>`
+    : '';
+
+  const headerCards = competitor
+    ? `<div class="hero-grid">
+        <div class="score-box"><div class="label">Primary Site</div><div class="url mono">${escHtml(primary.finalUrl)}</div><div class="big">${primary.score}<span>/100</span> <em class="grade">${primary.grade}</em></div></div>
+        <div class="score-box"><div class="label">Comparison Site</div><div class="url mono">${escHtml(competitor.finalUrl)}</div><div class="big">${competitor.score}<span>/100</span> <em class="grade">${competitor.grade}</em></div></div>
+      </div>`
+    : `<div class="score-box single">
+        <div><div class="label">Audited URL</div><div class="url mono">${escHtml(primary.finalUrl)}</div></div>
+        <div class="big">${primary.score}<span>/100</span> <em class="grade">${primary.grade}</em></div>
+      </div>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GEO Audit Report - ${escHtml(primary.finalUrl)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: #111113; background: #fafafa; line-height: 1.55; padding: 36px 20px; }
+  .wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .top h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .meta { color: #71717a; font-size: 13px; }
+  .print-btn { border: 1px solid #d4d4d8; background: #fff; color: #111113; padding: 7px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .print-btn:hover { background: #f4f4f5; }
+  .hero-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .score-box { background: #fff; border: 1px solid #e4e4e7; border-radius: 12px; padding: 18px 20px; }
+  .score-box.single { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #71717a; font-weight: 600; }
+  .url { font-size: 13.5px; color: #111113; margin-top: 4px; word-break: break-all; }
+  .big { font-size: 34px; font-weight: 700; margin-top: 6px; letter-spacing: -0.03em; }
+  .big span { font-size: 16px; color: #71717a; font-weight: 500; }
+  .grade { font-style: normal; font-size: 14px; background: #111113; color: #fff; padding: 3px 9px; border-radius: 999px; vertical-align: middle; margin-left: 6px; }
+  .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 12px; padding: 18px 20px; }
+  h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; color: #111113; }
+  h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
+  .muted { color: #71717a; font-weight: 400; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #f1f1f4; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #71717a; }
+  .num { text-align: right; white-space: nowrap; }
+  .track { width: 100%; height: 8px; background: #f1f1f4; border-radius: 999px; overflow: hidden; }
+  .fill { height: 100%; border-radius: 999px; }
+  .pos, .ok { color: #059669; font-weight: 600; }
+  .neg { color: #dc2626; font-weight: 600; }
+  .zero { color: #71717a; }
+  .crawler-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .crawler-grid .val { margin-top: 4px; font-size: 14px; }
+  .gap-group { margin-bottom: 14px; }
+  .gap-group:last-child { margin-bottom: 0; }
+  ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  li { font-size: 13.5px; color: #3f3f46; }
+  .pts { display: inline-block; font-family: ui-monospace, monospace; font-size: 11.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; margin-right: 6px; }
+  .pts.deduct { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
+  .pts.tip { background: #f4f4f5; color: #52525b; border: 1px solid #e4e4e7; }
+  footer { text-align: center; font-size: 12px; color: #71717a; padding-top: 6px; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .print-btn { display: none; }
+    .card, .score-box { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>GEO / AI Search Readiness Report</h1>
+      <div class="meta">Generated by geo-check on ${escHtml(dateStr)}</div>
+    </div>
+    <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+  </div>
+
+  ${headerCards}
+
+  <section class="card">
+    <h2>10-Pillar Breakdown</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Pillar</th>
+          ${competitor ? '<th class="num">Primary</th><th class="num">Comparison</th><th class="num">Diff</th>' : '<th>Score Bar</th><th class="num">Points</th>'}
+        </tr>
+      </thead>
+      <tbody>${tableRows}</tbody>
+    </table>
+  </section>
+
+  ${crawlerHtml}
+  ${renderMissingBlock(primary, competitor ? `What Is Missing on ${primary.finalUrl} (${primary.score}/100)` : `What Is Missing to Reach 100/100`)}
+  ${competitor ? renderMissingBlock(competitor, `What Is Missing on ${competitor.finalUrl} (${competitor.score}/100)`) : ''}
+
+  <footer>Audited with geo-check &middot; https://github.com/KristofersSondors/geo-check</footer>
+</div>
+</body>
+</html>`;
+}
+
 // CLI entry
 const args = process.argv.slice(2);
 if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
-  console.log(`geo-check v1.1.0 - 10-pillar AI Search / GEO live website auditor
+  console.log(`geo-check v1.2.0 - 10-pillar AI Search / GEO live website auditor
 
 Usage:
   node audit.mjs <url> [options]
@@ -655,6 +824,7 @@ Usage:
 Options:
   --json               Output machine-readable JSON
   --compare <url2>     Compare two websites side by side
+  --report <file.html> Export a print-ready HTML/PDF executive report
   --no-link-check      Skip live HTTP checks on links inside llms.txt`);
   process.exit(0);
 }
@@ -663,7 +833,13 @@ const jsonMode = args.includes('--json');
 const noLinkCheck = args.includes('--no-link-check');
 const compareIdx = args.indexOf('--compare');
 const compareUrl = compareIdx !== -1 ? args[compareIdx + 1] : null;
-const targetUrl = args.find((a, i) => !a.startsWith('--') && (compareIdx === -1 || i !== compareIdx + 1));
+const reportIdx = args.indexOf('--report');
+const reportPath = reportIdx !== -1 ? args[reportIdx + 1] : null;
+const skipIndices = new Set([
+  ...(compareIdx !== -1 ? [compareIdx + 1] : []),
+  ...(reportIdx !== -1 ? [reportIdx + 1] : []),
+]);
+const targetUrl = args.find((a, i) => !a.startsWith('--') && !skipIndices.has(i));
 
 if (!targetUrl) {
   console.error('Error: please provide a target URL.');
@@ -671,8 +847,17 @@ if (!targetUrl) {
 }
 
 const mainReport = await auditSite(targetUrl, { noLinkCheck });
-if (compareUrl) {
-  const otherReport = await auditSite(compareUrl, { noLinkCheck });
+const otherReport = compareUrl ? await auditSite(compareUrl, { noLinkCheck }) : null;
+
+if (reportPath) {
+  const html = renderHtmlReport(mainReport, otherReport);
+  writeFileSync(reportPath, html, 'utf8');
+  if (!jsonMode) {
+    console.log(`Saved printable HTML/PDF report to: ${reportPath}`);
+  }
+}
+
+if (otherReport) {
   if (jsonMode) {
     console.log(JSON.stringify({ primary: mainReport, competitor: otherReport }, null, 2));
   } else {

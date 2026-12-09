@@ -17,14 +17,20 @@ node <skill-dir>/scripts/audit.mjs https://example.com
 ```
 
 Useful flags:
-- `--json`: Return structured JSON with per-pillar details, crawler matrix, and actionable findings.
+- `--json`: Return structured JSON with per-pillar details, crawler matrix, and exact missing points.
 - `--compare https://competitor.com`: Run a side-by-side 10-pillar comparison against a competitor.
+- `--report report.html`: Export a clean, printable executive HTML report (with 1-click "Print / Save as PDF") for clients or stakeholders.
 - `--no-link-check`: Skip live HEAD checks on links inside `llms.txt` for faster offline/CI runs.
 
-### 2. Present Results Clearly (Always Explain Every Missing Point)
-When presenting audit or comparison results to the user:
-- Always show the overall 0–100 score and pillar table.
-- **For EVERY pillar below full marks**, explicitly list the exact missing items and point deductions from `missing` (e.g. if `AI Content Negotiation & Feeds` is `2/5`, explain the exact `-3 pts` missing `Accept: text/markdown` response and how to reach `5/5`). Never leave a partial score unexplained.
+### 2. Present a Full Structured Report in Chat (Default)
+Always output a complete, self-contained Markdown report directly in chat:
+1. **Score & Grade Summary** (e.g. `91/100 (Grade A+)`).
+2. **Full 10-Pillar Table** with scores (or side-by-side diff when comparing).
+3. **AI Crawler Policy Summary** (Search/Citation bots vs Model Training bots).
+4. **Exact Missing Points Checklist (to reach 100/100):** For **every** pillar below full marks, explicitly list every deducted point (`-3 pts`, `-2 pts`, etc.) and the concrete fix required to earn those points back. Never leave a partial score unexplained.
+5. **Prioritized Next Steps** (highest-point fixes first).
+
+If the user asks for a shareable or PDF report, also run with `--report <path>.html` so they can open and print/save it as a PDF in one click.
 
 ### 3. The 10 Pillars (100 Points Total)
 1. **llms.txt & Spec Validation (15 pts):** Checks `/llms.txt` for valid `llmstxt.org` structure (`#` H1, `>` summary, `##` sections, markdown links), size under 50 KB, and live link health.
